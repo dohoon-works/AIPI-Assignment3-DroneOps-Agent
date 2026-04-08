@@ -1,0 +1,184 @@
+# domain.py  –  STRIPS domain for drone delivery (from Assignment 1)
+#
+# This file is reused from Assignment 1 with one addition:
+#   build_custom_problem()  lets the agent create problems dynamically.
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import FrozenSet, List, Dict, Tuple
+
+
+# ---------- Action definition ----------
+
+@dataclass(frozen=True)
+class Action:
+    """A grounded STRIPS action."""
+    name: str
+    pre: FrozenSet[str]
+    add: FrozenSet[str]
+    delete: FrozenSet[str]
+
+
+# ---------- Fluent helpers (just string builders) ----------
+
+def At(obj, loc):          return f"At({obj},{loc})"
+def CanFly(frm, to):       return f"CanFly({frm},{to})"
+def ChargingStation(loc):  return f"ChargingStation({loc})"
+def CargoEmpty(drone):     return f"CargoEmpty({drone})"
+def Carrying(drone, pkg):  return f"Carrying({drone},{pkg})"
+def BatteryFull(drone):    return f"BatteryFull({drone})"
+def BatteryLow(drone):     return f"BatteryLow({drone})"
+def BatteryEmpty(drone):   return f"BatteryEmpty({drone})"
+def Dest(pkg, loc):        return f"Dest({pkg},{loc})"
+def Delivered(pkg):        return f"Delivered({pkg})"
+
+
+# ---------- Ground action generator ----------
+
+def generate_ground_actions(drones, packages, locations,
+                            can_fly_edges, charging_stations, destinations):
+    """Generate ALL grounded STRIPS actions for a given problem."""
+    actions = []
+
+    # Pickup(drone, package, location)
+    for d in drones:
+        for p in packages:
+            for loc in locations:
+                actions.append(Action(
+                    name=f"Pickup({d},{p},{loc})",
+                    pre=frozenset({At(d, loc), At(p, loc), CargoEmpty(d)}),
+                    add=frozenset({Carrying(d, p)}),
+                    delete=frozenset({At(p, loc), CargoEmpty(d)}),
+                ))
+
+    # Deliver(drone, package, destination)
+    for d in drones:
+        for p in packages:
+            dest = destinations[p]
+            actions.append(Action(
+                name=f"Deliver({d},{p},{dest})",
+                pre=frozenset({At(d, dest), Carrying(d, p), Dest(p, dest)}),
+                add=frozenset({Delivered(p), At(p, dest), CargoEmpty(d)}),
+                delete=frozenset({Carrying(d, p)}),
+            ))
+
+    # Recharge(drone, station)  –  Empty -> Full
+    for d in drones:
+        for s in charging_stations:
+            actions.append(Action(
+                name=f"Recharge({d},{s})",
+                pre=frozenset({At(d, s), ChargingStation(s),
+                               BatteryEmpty(d), CargoEmpty(d)}),
+                add=frozenset({BatteryFull(d)}),
+                delete=frozenset({BatteryEmpty(d)}),
+            ))
+
+    # Fly_Full and Fly_Low
+    for frm, to in can_fly_edges:
+        for d in drones:
+            actions.append(Action(
+                name=f"Fly_Full({d},{frm},{to})",
+                pre=frozenset({At(d, frm), BatteryFull(d), CanFly(frm, to)}),
+                add=frozenset({At(d, to), BatteryLow(d)}),
+                delete=frozenset({At(d, frm), BatteryFull(d)}),
+            ))
+            actions.append(Action(
+                name=f"Fly_Low({d},{frm},{to})",
+                pre=frozenset({At(d, frm), BatteryLow(d), CanFly(frm, to)}),
+                add=frozenset({At(d, to), BatteryEmpty(d)}),
+                delete=frozenset({At(d, frm), BatteryLow(d)}),
+            ))
+
+    return actions
+
+
+# ---------- Default example (same as Assignment 1) ----------
+
+def build_example_problem():
+    """Return (initial_state, goal, actions) for the default example."""
+    drones    = ["D1"]
+    packages  = ["P1", "P2"]
+    locations = ["Depot", "CustomerA", "Station", "CustomerB"]
+
+    can_fly_edges = [
+        ("Depot", "CustomerA"), ("CustomerA", "Depot"),
+        ("CustomerA", "Station"), ("Station", "CustomerA"),
+        ("Depot", "Station"),    ("Station", "Depot"),
+        ("Station", "CustomerB"), ("CustomerB", "Station"),
+    ]
+    charging_stations = ["Station"]
+    destinations = {"P1": "CustomerA", "P2": "CustomerB"}
+
+    # Build initial state
+    init = set()
+    for frm, to in can_fly_edges:
+        init.add(CanFly(frm, to))
+    for s in charging_stations:
+        init.add(ChargingStation(s))
+    for p, loc in destinations.items():
+        init.add(Dest(p, loc))
+    init.add(At("D1", "Depot"))
+    init.add(BatteryFull("D1"))
+    init.add(CargoEmpty("D1"))
+    init.add(At("P1", "Depot"))
+    init.add(At("P2", "Station"))
+
+    goal = frozenset({
+        Delivered("P1"), At("P1", "CustomerA"),
+        Delivered("P2"), At("P2", "CustomerB"),
+    })
+
+    actions = generate_ground_actions(
+        drones, packages, locations,
+        can_fly_edges, charging_stations, destinations,
+    )
+    return frozenset(init), goal, actions
+
+
+# ---------- NEW: custom problem builder (for the agent) ----------
+
+def build_custom_problem(drones, packages, locations, can_fly_edges,
+                         charging_stations, destinations,
+                         drone_starts, drone_batteries, package_locations):
+    """
+    Build a problem from custom parameters.
+    Returns (initial_state, goal, actions) just like build_example_problem.
+    """
+    init = set()
+
+    # Static fluents
+    for frm, to in can_fly_edges:
+        init.add(CanFly(frm, to))
+    for s in charging_stations:
+        init.add(ChargingStation(s))
+    for p, loc in destinations.items():
+        init.add(Dest(p, loc))
+
+    # Drone states
+    for d in drones:
+        init.add(At(d, drone_starts[d]))
+        init.add(CargoEmpty(d))
+        batt = drone_batteries.get(d, "Full")
+        if batt == "Full":
+            init.add(BatteryFull(d))
+        elif batt == "Low":
+            init.add(BatteryLow(d))
+        else:
+            init.add(BatteryEmpty(d))
+
+    # Package locations
+    for p, loc in package_locations.items():
+        init.add(At(p, loc))
+
+    # Goal: every package delivered
+    goal = set()
+    for p in packages:
+        goal.add(Delivered(p))
+        goal.add(At(p, destinations[p]))
+
+    actions = generate_ground_actions(
+        drones, packages, locations,
+        can_fly_edges, charging_stations, destinations,
+    )
+    return frozenset(init), frozenset(goal), actions
