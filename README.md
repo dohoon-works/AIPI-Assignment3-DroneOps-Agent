@@ -1,6 +1,6 @@
 # DroneOps Agent: LLM-Powered Drone Delivery Planner
 
-Duke AIPI — Assignment 3 | Dohoon Kim
+Duke AIPI_Assignment 3_Dohoon Kim
 
 ## What This Project Does
 
